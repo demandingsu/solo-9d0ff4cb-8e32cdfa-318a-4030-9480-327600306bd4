@@ -423,3 +423,276 @@ class TestEntrance:
         result = Solver(req).solve()
         assert result["feasible"] is True
         assert result["total_cost"] == 150.0
+
+
+def _seam_left_panel(pid: str = "L", price: float = 100.0):
+    """左格板：上入口 -> 右接缝，展点标记只打在接缝端 (1,0.5)。"""
+    return panel(
+        pid,
+        price,
+        [
+            node("top", 0.5, 0.0, connector=True),
+            node("right", 1.0, 0.5, connector=True),
+            node("sp", 1.0, 0.5),
+        ],
+        [link("top", "right"), link("right", "sp")],
+        point_ids=["sp"],
+    )
+
+
+class TestSeamSideMarker:
+    """展点坐标落在接缝上、标记只出现在接缝一侧。"""
+
+    def test_marker_on_one_side_counts(self) -> None:
+        # 右格旧板只有对齐的左接头、没有展点标记；左格接缝侧标记已连通入口。
+        left = _seam_left_panel()
+        right_old = panel(
+            "R0",
+            0,
+            [node("left", 0.0, 0.5, connector=True)],
+        )
+        req = request(
+            1,
+            2,
+            {"L": left, "R0": right_old},
+            [
+                cell(0, 0, True, ["L"]),
+                cell(0, 1, False, candidates=[], old_panel="R0"),
+            ],
+            entrance=(0.5, 0),
+            must_reach=[(1.0, 0.5)],
+        )
+        result = Solver(req).solve()
+        assert result["feasible"] is True
+        assert result["choices"] == ["L", "R0"]
+        assert result["total_cost"] == 100.0
+
+    def test_does_not_force_buying_point_panel(self) -> None:
+        # 右格同时有免费旧板与昂贵“带展点”备板时，不应被要求多买贵板。
+        left = _seam_left_panel()
+        right_old = panel(
+            "R0", 0, [node("left", 0.0, 0.5, connector=True)]
+        )
+        right_pricey = panel(
+            "RP",
+            200,
+            [
+                node("left", 0.0, 0.5, connector=True),
+                node("p", 0.0, 0.5),
+            ],
+            [link("left", "p")],
+            point_ids=["p"],
+        )
+        req = request(
+            1,
+            2,
+            {"L": left, "R0": right_old, "RP": right_pricey},
+            [
+                cell(0, 0, True, ["L"]),
+                cell(0, 1, False, candidates=["RP"], old_panel="R0"),
+            ],
+            entrance=(0.5, 0),
+            must_reach=[(1.0, 0.5)],
+        )
+        result = Solver(req).solve()
+        assert result["feasible"] is True
+        assert result["choices"] == ["L", "R0"]
+        assert result["total_cost"] == 100.0
+
+    def test_false_missing_point_when_other_cell_only_connector(self) -> None:
+        # 旧逻辑把接缝点强归右格，右格无展点就报缺失；新逻辑应认出左格标记。
+        left = _seam_left_panel()
+        right = panel(
+            "R", 90, [node("left", 0.0, 0.5, connector=True)]
+        )
+        req = request(
+            1,
+            2,
+            {"L": left, "R": right},
+            [cell(0, 0, True, ["L"]), cell(0, 1, True, ["R"])],
+            entrance=(0.5, 0),
+            must_reach=[(1.0, 0.5)],
+        )
+        result = Solver(req).solve()
+        assert result["feasible"] is True
+        assert result["total_cost"] == 190.0
+
+    def test_no_marker_on_either_side_still_missing(self) -> None:
+        left = panel(
+            "L",
+            100,
+            [
+                node("top", 0.5, 0.0, connector=True),
+                node("right", 1.0, 0.5, connector=True),
+            ],
+            [link("top", "right")],
+        )
+        right = panel(
+            "R", 90, [node("left", 0.0, 0.5, connector=True)]
+        )
+        req = request(
+            1,
+            2,
+            {"L": left, "R": right},
+            [cell(0, 0, True, ["L"]), cell(0, 1, True, ["R"])],
+            entrance=(0.5, 0),
+            must_reach=[(1.0, 0.5)],
+        )
+        result = Solver(req).solve()
+        assert result["feasible"] is False
+        assert "展点缺失" in result["reason"]
+        assert result["stats"]["pruned_by_missing_point"] >= 1
+
+    def test_connected_marker_on_either_seam_side_wins(self) -> None:
+        # 接缝两侧同一坐标都有展点标记：左标记孤立、右标记经右接头跨缝接通
+        # 入口时，仍应判可达（任一标记连通即可，与录入/选择顺序无关）。
+        left = panel(
+            "L",
+            100,
+            [
+                node("top", 0.5, 0.0, connector=True),
+                node("right", 1.0, 0.5, connector=True),
+                node("sp", 1.0, 0.5),  # 与 right 同址但故意不连线 -> 孤立
+            ],
+            [link("top", "right")],
+            point_ids=["sp"],
+        )
+        right = panel(
+            "R",
+            90,
+            [
+                node("left", 0.0, 0.5, connector=True),
+                node("p", 0.0, 0.5),
+            ],
+            [link("left", "p")],
+            point_ids=["p"],
+        )
+        req = request(
+            1,
+            2,
+            {"L": left, "R": right},
+            [cell(0, 0, True, ["L"]), cell(0, 1, True, ["R"])],
+            entrance=(0.5, 0),
+            must_reach=[(1.0, 0.5)],
+        )
+        result = Solver(req).solve()
+        assert result["feasible"] is True
+        assert result["total_cost"] == 190.0
+
+    def test_grid_vertex_covered_by_four_cells(self) -> None:
+        # 必达坐标在 2x2 格角 (1,1)，标记只打在左下格并接通入口。
+        tl = panel(
+            "TL",
+            10,
+            [
+                node("top", 0.5, 0.0, connector=True),
+                node("bottom", 0.5, 1.0, connector=True),
+            ],
+            [link("top", "bottom")],
+        )
+        bl = panel(
+            "BL",
+            10,
+            [
+                node("top", 0.5, 0.0, connector=True),
+                node("right", 1.0, 0.5, connector=True),
+                # 全局格角 (1,1) 对第 1 行格是右上角，局部坐标 (1,0)。
+                node("corner", 1.0, 0.0),
+            ],
+            # top 与上方 TL 的 bottom 对齐；再经板内折线到格角展点。
+            [
+                link("top", "right"),
+                link("right", "corner"),
+            ],
+            point_ids=["corner"],
+        )
+        tr = panel(
+            "TR",
+            10,
+            [node("bottom", 0.5, 1.0, connector=True)],
+        )
+        br = panel(
+            "BR",
+            10,
+            [
+                node("top", 0.5, 0.0, connector=True),
+                node("left", 0.0, 0.5, connector=True),
+            ],
+        )
+        req = request(
+            2,
+            2,
+            {"TL": tl, "BL": bl, "TR": tr, "BR": br},
+            [
+                cell(0, 0, True, ["TL"]),
+                cell(0, 1, True, ["TR"]),
+                cell(1, 0, True, ["BL"]),
+                cell(1, 1, True, ["BR"]),
+            ],
+            entrance=(0.5, 0),
+            must_reach=[(1.0, 1.0)],
+        )
+        result = Solver(req).solve()
+        assert result["feasible"] is True
+
+
+class TestCoLocatedMarkers:
+    """同一坐标有多个展点标记时，任一可达即可，节点录入顺序不影响结果。"""
+
+    @staticmethod
+    def _dup_panel(order: str) -> object:
+        good = node("good", 0.5, 0.5)
+        bad = node("bad", 0.5, 0.5)
+        top = node("top", 0.5, 0.0, connector=True)
+        nodes = [top, bad, good] if order == "bad_first" else [top, good, bad]
+        return panel(
+            "DUP",
+            10,
+            nodes,
+            [link("top", "good")],  # bad 孤立
+            point_ids=["good", "bad"],
+        )
+
+    def test_any_marker_reachable(self) -> None:
+        for order in ("bad_first", "good_first"):
+            req = request(
+                1,
+                1,
+                {"DUP": self._dup_panel(order)},
+                [cell(0, 0, True, ["DUP"])],
+                entrance=(0.5, 0),
+                must_reach=[(0.5, 0.5)],
+            )
+            result = Solver(req).solve()
+            assert result["feasible"] is True, order
+            assert result["total_cost"] == 10.0
+
+    def test_order_permutations_identical(self) -> None:
+        import itertools
+
+        base_nodes = [
+            node("top", 0.5, 0.0, connector=True),
+            node("a", 0.5, 0.5),
+            node("b", 0.5, 0.5),
+            node("c", 0.5, 0.5),
+        ]
+        outcomes = set()
+        for perm in itertools.permutations(base_nodes):
+            p = panel(
+                "DUP",
+                10,
+                list(perm),
+                [link("top", "c")],
+                point_ids=["a", "b", "c"],
+            )
+            req = request(
+                1,
+                1,
+                {"DUP": p},
+                [cell(0, 0, True, ["DUP"])],
+                entrance=(0.5, 0),
+                must_reach=[(0.5, 0.5)],
+            )
+            res = Solver(req).solve()
+            outcomes.add((res["feasible"], res.get("total_cost")))
+        assert outcomes == {(True, 10.0)}

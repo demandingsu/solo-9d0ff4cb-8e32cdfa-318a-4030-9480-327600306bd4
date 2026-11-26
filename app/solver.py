@@ -8,9 +8,12 @@
 1. 接缝对齐：拼某格时，它上、左两侧的接头必须与已拼格逐一对齐
    （同一接缝位置双方都有接头，或双方都没有）。
 2. 外缘约束：图外缘除指定入口外不允许出现任何接头。
-3. 展点归属：该格若含必达展点，所选板必须在对应位置有展点节点。
+3. 展点归属（按坐标而非按录入格）：一个必达展点坐标可能落在接缝/格角上，
+   被 1/2/4 个格覆盖；这些覆盖格全部选定后，若没有任何一块所选板在对应
+   局部坐标上标有展点节点，才判定展点缺失并剪枝。
 4. 连通性：用可回滚并查集（DSU）增量合并板内连线与接缝接头，
-   完整拼好后检查每个必达展点是否与入口同一连通分量。
+   完整拼好后，该坐标上的**任意一个**展点标记与入口同一连通分量，
+   该坐标就算可达（同址多标记、节点录入顺序均不影响结论）。
 5. 费用下界剪枝：当前累计费用已不低于已知最优解时直接剪枝。
 """
 
@@ -26,6 +29,106 @@ COORD_QUANTUM = 9
 def _q(v: float) -> float:
     """坐标量化，避免浮点误差让本该重合的接头对不上。"""
     return round(float(v), COORD_QUANTUM)
+
+
+def covering_cells(
+    rows: int, cols: int, x: float, y: float
+) -> list[tuple[int, int, tuple[float, float]]]:
+    """覆盖全局坐标 (x,y) 的全部格子及其对应局部坐标。
+
+    每格的闭区域是 [c, c+1] x [r, r+1]，因此接缝坐标会被两侧共 2 格覆盖，
+    十字/格角坐标最多被 4 格覆盖。返回 [(row, col, (local_x, local_y)), ...]，
+    行、列均在图面范围内；坐标已量化。
+    """
+    qx, qy = _q(x), _q(y)
+    col_ids = [
+        c for c in range(cols) if c - EPS <= qx <= c + 1 + EPS
+    ]
+    row_ids = [
+        r for r in range(rows) if r - EPS <= qy <= r + 1 + EPS
+    ]
+    return [
+        (r, c, (_q(qx - c), _q(qy - r)))
+        for r in row_ids
+        for c in col_ids
+    ]
+
+
+def panel_has_marker_at(panel, lx: float, ly: float) -> bool:
+    """该板是否在局部坐标 (lx,ly) 上标了至少一个展点节点。"""
+    for n in panel.nodes:
+        if n.id in panel.point_ids and (
+            _q(n.position.x),
+            _q(n.position.y),
+        ) == (lx, ly):
+            return True
+    return False
+
+
+def point_marker_keys(
+    req: SolveRequest, choices: list[str], x: float, y: float
+) -> list[tuple[int, int, str]]:
+    """必达坐标 (x,y) 在当前用板方案下对应的**全部**展点标记 DSU 键。
+
+    接缝一侧、同址多个标记都会收集进来；可达性判断对这些键取“任一连通”，
+    因而与节点录入顺序无关。
+    """
+    keys: list[tuple[int, int, str]] = []
+    for r, c, (lx, ly) in covering_cells(req.rows, req.cols, x, y):
+        panel = req.panels[choices[r * req.cols + c]]
+        for n in panel.nodes:
+            if n.id in panel.point_ids and (
+                _q(n.position.x),
+                _q(n.position.y),
+            ) == (lx, ly):
+                keys.append((r, c, n.id))
+    return keys
+
+
+def build_choice_dsu(
+    req: SolveRequest, choices: list[str]
+) -> tuple["_RollbackDSU", dict[tuple, list[tuple]]]:
+    """对一个完整用板向量重建连通 DSU（响应可达明细与求解器同一套合并规则）。"""
+    dsu = _RollbackDSU()
+    coord_buckets: dict[tuple, list[tuple]] = {}
+    for r in range(req.rows):
+        for c in range(req.cols):
+            panel = req.panels[choices[r * req.cols + c]]
+            for n in panel.nodes:
+                dsu.add((r, c, n.id))
+            for lk in panel.links:
+                dsu.union((r, c, lk.a), (r, c, lk.b))
+            for n in panel.nodes:
+                if not n.is_connector:
+                    continue
+                gkey = (_q(c + n.position.x), _q(r + n.position.y))
+                coord_buckets.setdefault(gkey, []).append((r, c, n.id))
+    # 同一全局坐标的接缝接头（可能来自多块板）相互贯通。
+    for bucket in coord_buckets.values():
+        first = bucket[0]
+        for other in bucket[1:]:
+            dsu.union(first, other)
+    return dsu, coord_buckets
+
+
+def reachability_detail(
+    req: SolveRequest, choices: list[str]
+) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """按与最低费用判定完全相同的规则，给出可达/不可达必达坐标。"""
+    dsu, coord_buckets = build_choice_dsu(req, choices)
+    ex, ey = _q(req.entrance.x), _q(req.entrance.y)
+    entrance_roots = {
+        dsu.find(k) for k in coord_buckets.get((ex, ey), [])
+    }
+    reachable: list[tuple[float, float]] = []
+    unreachable: list[tuple[float, float]] = []
+    for p in req.must_reach:
+        keys = point_marker_keys(req, choices, p.x, p.y)
+        if keys and any(dsu.find(k) in entrance_roots for k in keys):
+            reachable.append((_q(p.x), _q(p.y)))
+        else:
+            unreachable.append((_q(p.x), _q(p.y)))
+    return reachable, unreachable
 
 
 class _RollbackDSU:
@@ -105,22 +208,21 @@ class Solver:
             "pruned_by_missing_point": 0,
             "pruned_by_unreachable": 0,
         }
-        # 每个必达展点归属的格子与应匹配的局部坐标。
-        self.points_by_cell: dict[tuple[int, int], list[tuple[float, float]]] = {}
+        # 每个必达展点坐标的覆盖格（接缝/格角会被多格覆盖），
+        # 以及“最后一个覆盖格”的 DFS 序号：该格选定时才能判定展点是否缺失。
+        self.point_specs: list[dict] = []
+        self.point_checks_by_index: dict[int, list[dict]] = {}
         for p in req.must_reach:
-            r, c, lx, ly = self._global_to_cell(p.x, p.y)
-            self.points_by_cell.setdefault((r, c), []).append(
-                (_q(lx), _q(ly))
+            covers = covering_cells(self.rows, self.cols, p.x, p.y)
+            last_index = max(
+                r * self.cols + c for r, c, _local in covers
             )
+            spec = {"position": p, "covers": covers, "last_index": last_index}
+            self.point_specs.append(spec)
+            self.point_checks_by_index.setdefault(last_index, []).append(spec)
         self.entrance_cell, self.entrance_local = self._entrance_target()
 
     # ------------------------------------------------------------------ 坐标
-    def _global_to_cell(self, gx: float, gy: float) -> tuple[int, int, float, float]:
-        # 坐标已在模型层保证落在图面内；int 向零取整即所在格（接缝线上归左下规则）。
-        c = min(max(int(gx), 0), self.cols - 1)
-        r = min(max(int(gy), 0), self.rows - 1)
-        return r, c, gx - c, gy - r
-
     def _entrance_target(self) -> tuple[tuple[int, int], tuple[float, float]]:
         """入口落在外缘哪一格、对应哪个局部坐标。"""
         x, y = self.req.entrance.x, self.req.entrance.y
@@ -150,13 +252,6 @@ class Solver:
                 out[(_q(n.position.x), _q(n.position.y))] = n.id
         return out
 
-    def _panel_point_positions(self, panel) -> set[tuple[float, float]]:
-        pts = set()
-        for n in panel.nodes:
-            if n.id in panel.point_ids:
-                pts.add((_q(n.position.x), _q(n.position.y)))
-        return pts
-
     def _options_for(self, cell) -> list[tuple[str, float, str]]:
         """返回 (panel_id, price, 来源)，按 id 排序保证同价时结果确定。"""
         opts: list[tuple[str, float, str]] = []
@@ -167,20 +262,65 @@ class Solver:
         return opts
 
     # ------------------------------------------------------------ 约束检查
-    def _check_points(
-        self, r: int, c: int, panel
+    def _check_completed_point_coverage(
+        self,
+        idx: int,
+        chosen: list[str],
+        current_pid: str,
     ) -> Optional[str]:
-        needed = self.points_by_cell.get((r, c), [])
-        if not needed:
-            return None
-        have = self._panel_point_positions(panel)
-        for lx, ly in needed:
-            if (lx, ly) not in have:
-                return (
-                    f"格子({r},{c}) 的必达展点局部坐标({lx},{ly}) "
-                    f"在板 {panel.id} 上不存在"
-                )
+        """覆盖某必达坐标的格子现已全部选定时，检查是否存在展点标记。
+
+        只在该坐标的“最后一个覆盖格”被尝试时触发；此时其余覆盖格均已在
+        chosen 中，当前格用 current_pid 代表。任意一块覆盖板在对应局部坐标
+        上有展点标记即可（标记只标在接缝一侧也有效）。
+        """
+        for spec in self.point_checks_by_index.get(idx, ()):
+            if self._spec_has_any_marker(spec, idx, chosen, current_pid):
+                continue
+            p = spec["position"]
+            cells_text = "、".join(
+                f"({r},{c})" for r, c, _local in spec["covers"]
+            )
+            return (
+                f"必达展点({p.x},{p.y}) 的覆盖格 {cells_text} 均已选定，"
+                "但在任何一块所选板上都不存在标在该坐标的展点节点"
+                "（展点缺失）"
+            )
         return None
+
+    def _spec_has_any_marker(
+        self,
+        spec: dict,
+        idx: int,
+        chosen: list[str],
+        current_pid: str,
+    ) -> bool:
+        for r, c, (lx, ly) in spec["covers"]:
+            cell_idx = self._index(r, c)
+            if cell_idx == idx:
+                pid = current_pid
+            else:
+                # 触发时 idx 是最后一个覆盖格，其余覆盖格必然已选定。
+                pid = chosen[cell_idx]
+            panel = self.req.panels[pid]
+            if panel_has_marker_at(panel, lx, ly):
+                return True
+        return False
+
+    def _spec_marker_keys(
+        self, spec: dict, chosen: list[str]
+    ) -> list[tuple[int, int, str]]:
+        """一个完整 chosen 方案下，该坐标所有展点标记的 DSU 键。"""
+        keys: list[tuple[int, int, str]] = []
+        for r, c, (lx, ly) in spec["covers"]:
+            panel = self.req.panels[chosen[self._index(r, c)]]
+            for n in panel.nodes:
+                if n.id in panel.point_ids and (
+                    _q(n.position.x),
+                    _q(n.position.y),
+                ) == (lx, ly):
+                    keys.append(self._node_key(r, c, n.id))
+        return keys
 
     def _check_edges(
         self, r: int, c: int, panel, connectors: dict[tuple[float, float], str]
@@ -329,7 +469,9 @@ class Solver:
             panel = self.req.panels[pid]
             connectors = self._panel_connectors(panel)
 
-            point_err = self._check_points(r, c, panel)
+            point_err = self._check_completed_point_coverage(
+                idx, chosen, pid
+            )
             if point_err:
                 self.stats["pruned_by_missing_point"] += 1
                 self.reason.note(idx, point_err)
@@ -386,17 +528,16 @@ class Solver:
             return
 
         root = self.dsu.find(ent_node)
-        for p in self.req.must_reach:
-            pr, pc, plx, ply = self._global_to_cell(p.x, p.y)
-            ppanel = self.req.panels[chosen[self._index(pr, pc)]]
-            target = None
-            for n in ppanel.nodes:
-                if n.id in ppanel.point_ids and (
-                    _q(n.position.x), _q(n.position.y)
-                ) == (_q(plx), _q(ply)):
-                    target = self._node_key(pr, pc, n.id)
-                    break
-            if target is None or self.dsu.find(target) != root:
+        for spec in self.point_specs:
+            p = spec["position"]
+            # 同一坐标上的全部展点标记（含接缝另一侧、同址重复标记），
+            # 只要有一个与入口同连通分量，该坐标即可达。直接用预计算覆盖格，
+            # 避免在高频叶节点上重算 covering_cells。
+            targets = self._spec_marker_keys(spec, chosen)
+            reachable = bool(targets) and any(
+                self.dsu.find(target) == root for target in targets
+            )
+            if not reachable:
                 self.stats["pruned_by_unreachable"] += 1
                 self.reason.note(
                     len(chosen),

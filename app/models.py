@@ -154,6 +154,14 @@ class SolveRequest(BaseModel):
                     "summary": "不可行：接缝接头错位（1x2）",
                     "value": _load_example("seam_mismatch"),
                 },
+                {
+                    "summary": "可行：展点只标在接缝一侧（1x2）",
+                    "value": _load_example("seam_side_marker"),
+                },
+                {
+                    "summary": "可行：同址多个展点标记、孤立标记排在前面（1x1）",
+                    "value": _load_example("colocated_markers"),
+                },
             ]
         }
     }

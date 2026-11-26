@@ -1,0 +1,27 @@
+{
+  "rows": 1,
+  "cols": 1,
+  "entrance": { "x": 0.5, "y": 0 },
+  "must_reach": [{ "x": 0.5, "y": 0.5 }],
+  "panels": {
+    "P-DUP": {
+      "id": "P-DUP",
+      "price": 10,
+      "nodes": [
+        { "id": "top", "position": { "x": 0.5, "y": 0 }, "is_connector": true },
+        { "id": "bad", "position": { "x": 0.5, "y": 0.5 }, "is_connector": false },
+        { "id": "good", "position": { "x": 0.5, "y": 0.5 }, "is_connector": false }
+      ],
+      "links": [
+        { "a": "top", "b": "good" }
+      ],
+      "point_ids": ["good", "bad"]
+    }
+  },
+  "cells": [
+    {
+      "row": 0, "col": 0, "must_replace": true,
+      "candidates": ["P-DUP"]
+    }
+  ]
+}

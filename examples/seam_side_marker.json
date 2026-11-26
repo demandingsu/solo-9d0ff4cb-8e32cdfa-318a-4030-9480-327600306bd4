@@ -1,0 +1,51 @@
+{
+  "rows": 1,
+  "cols": 2,
+  "entrance": { "x": 0.5, "y": 0 },
+  "must_reach": [{ "x": 1, "y": 0.5 }],
+  "panels": {
+    "P-L": {
+      "id": "P-L",
+      "price": 100,
+      "nodes": [
+        { "id": "top", "position": { "x": 0.5, "y": 0 }, "is_connector": true },
+        { "id": "right", "position": { "x": 1, "y": 0.5 }, "is_connector": true },
+        { "id": "sp", "position": { "x": 1, "y": 0.5 }, "is_connector": false }
+      ],
+      "links": [
+        { "a": "top", "b": "right" },
+        { "a": "right", "b": "sp" }
+      ],
+      "point_ids": ["sp"]
+    },
+    "P-R-OLD": {
+      "id": "P-R-OLD",
+      "price": 0,
+      "nodes": [
+        { "id": "left", "position": { "x": 0, "y": 0.5 }, "is_connector": true }
+      ],
+      "links": [],
+      "point_ids": []
+    },
+    "P-R-POINTY": {
+      "id": "P-R-POINTY",
+      "price": 200,
+      "nodes": [
+        { "id": "left", "position": { "x": 0, "y": 0.5 }, "is_connector": true },
+        { "id": "p", "position": { "x": 0, "y": 0.5 }, "is_connector": false }
+      ],
+      "links": [{ "a": "left", "b": "p" }],
+      "point_ids": ["p"]
+    }
+  },
+  "cells": [
+    {
+      "row": 0, "col": 0, "must_replace": true,
+      "candidates": ["P-L"]
+    },
+    {
+      "row": 0, "col": 1, "must_replace": false,
+      "candidates": ["P-R-POINTY"], "old_panel": "P-R-OLD"
+    }
+  ]
+}

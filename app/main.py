@@ -16,7 +16,7 @@ from .models import (
     SolveRequest,
     SolveResponse,
 )
-from .solver import COORD_QUANTUM, Solver
+from .solver import COORD_QUANTUM, Solver, reachability_detail
 
 app = FastAPI(
     title="触摸导览图换板试算服务",
@@ -73,53 +73,16 @@ def _build_plan(req: SolveRequest, choices: list[str]) -> list[CellPlan]:
 
 
 def _reachable_points(req: SolveRequest, choices: list[str]) -> tuple[list, list]:
-    """对成功方案再跑一次连通分析，返回可达/不可达必达展点。"""
-    # 复用求解器内部 DSU：重新构造并一次性放置全部板。
-    from .solver import _RollbackDSU, _q  # noqa: WPS437
+    """可达/不可达必达展点，判定规则与求解器最低费用搜索完全一致。
 
-    dsu = _RollbackDSU()
-    coord_buckets: dict[tuple, list[tuple]] = {}
-
-    for r in range(req.rows):
-        for c in range(req.cols):
-            panel = req.panels[choices[r * req.cols + c]]
-            for n in panel.nodes:
-                dsu.add((r, c, n.id))
-            for lk in panel.links:
-                dsu.union((r, c, lk.a), (r, c, lk.b))
-            for n in panel.nodes:
-                if not n.is_connector:
-                    continue
-                lx, ly = _q(n.position.x), _q(n.position.y)
-                gkey = (_q(c + lx), _q(r + ly))
-                coord_buckets.setdefault(gkey, []).append((r, c, n.id))
-    for bucket in coord_buckets.values():
-        first = bucket[0]
-        for other in bucket[1:]:
-            dsu.union(first, other)
-
-    # 入口节点。
-    ex, ey = _q(req.entrance.x), _q(req.entrance.y)
-    ent_roots = {dsu.find(k) for k in coord_buckets.get((ex, ey), [])}
-
-    reachable, unreachable = [], []
-    for p in req.must_reach:
-        r = min(max(int(p.y), 0), req.rows - 1)
-        c = min(max(int(p.x), 0), req.cols - 1)
-        lx, ly = _q(p.x - c), _q(p.y - r)
-        panel = req.panels[choices[r * req.cols + c]]
-        node_key = None
-        for n in panel.nodes:
-            if n.id in panel.point_ids and (
-                _q(n.position.x), _q(n.position.y)
-            ) == (lx, ly):
-                node_key = (r, c, n.id)
-                break
-        if node_key is not None and dsu.find(node_key) in ent_roots:
-            reachable.append(_round_pos(p.x, p.y))
-        else:
-            unreachable.append(_round_pos(p.x, p.y))
-    return reachable, unreachable
+    统一委托给 solver.reachability_detail：按坐标收集所有覆盖格上的展点
+    标记（接缝一侧、同址多标记均计入），任一标记与入口连通即可达。
+    """
+    reachable, unreachable = reachability_detail(req, choices)
+    return (
+        [_round_pos(x, y) for x, y in reachable],
+        [_round_pos(x, y) for x, y in unreachable],
+    )
 
 
 @app.get("/health", tags=["系统"])
